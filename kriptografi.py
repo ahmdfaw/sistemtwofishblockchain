@@ -1,17 +1,17 @@
 # ==========================================
-# MESIN KRIPTOGRAFI TWOFISH (IMPLEMENTASI KUSTOM)
+# MESIN KRIPTOGRAFI TWOFISH (STANDAR RESMI NIST)
 # ==========================================
 
 import hashlib
 
-# --- MODUL 1: OPERASI BITWISE DASAR ---
+# --- MODUL 1: OPERASI BITWISE DASAR & GALOIS FIELD ---
 
 def rol(x, n, bits=32):
     """
-    Rotate Left (Rol): Menggeser bit ke kiri.
-    x    : Nilai yang akan digeser
-    n    : Jumlah pergeseran bit
-    bits : Ukuran blok (default 32-bit karena Twofish beroperasi di 32-bit words)
+    Rotate Left (ROL): Menggeser bit ke kiri secara sirkular.
+    x    : Nilai 32-bit yang akan digeser
+    n    : Jumlah bit pergeseran
+    bits : Ukuran register (default 32-bit)
     """
     mask = (1 << bits) - 1
     n = n % bits
@@ -19,30 +19,44 @@ def rol(x, n, bits=32):
 
 def ror(x, n, bits=32):
     """
-    Rotate Right (Ror): Menggeser bit ke kanan.
+    Rotate Right (ROR): Menggeser bit ke kanan secara sirkular.
     """
     mask = (1 << bits) - 1
     n = n % bits
-    return ((x & mask) >> n) | (x << (bits - n) & mask)
+    return ((x & mask) >> n) | ((x << (bits - n)) & mask)
 
 def gf_mult(a, b):
     """
-    Perkalian dua angka (a dan b) di dalam Galois Field GF(2^8).
-    Menggunakan polinomial pembatas kustom Twofish (0x169).
+    Perkalian dua byte (a dan b) di dalam Galois Field GF(2^8) untuk Matriks MDS.
+    Menggunakan irreducible polynomial standar Twofish v(x) = x^8 + x^6 + x^5 + x^3 + 1 (0x169).
+    Nilai reduksi modulo 0x100: 0x69.
     """
     p = 0
     for _ in range(8):
         if b & 1:
             p ^= a
-        # Geser b ke kanan 1 bit
         b >>= 1
-        # Cek bit paling kiri dari a (bit ke-8)
         carry = a & 0x80
-        # Geser a ke kiri 1 bit, batasi agar tetap 8-bit
         a = (a << 1) & 0xFF
-        # Jika ada carry, XOR dengan polinomial pembatas 0x169 (hanya 8-bit bawahnya yaitu 0x69)
         if carry:
             a ^= 0x69
+    return p
+
+def gf_mult_rs(a, b):
+    """
+    Perkalian dua byte di dalam Galois Field GF(2^8) untuk Matriks Reed-Solomon (RS).
+    Menggunakan primitive polynomial standar Twofish w(x) = x^8 + x^6 + x^3 + x^2 + 1 (0x14D).
+    Nilai reduksi modulo 0x100: 0x4D.
+    """
+    p = 0
+    for _ in range(8):
+        if b & 1:
+            p ^= a
+        b >>= 1
+        carry = a & 0x80
+        a = (a << 1) & 0xFF
+        if carry:
+            a ^= 0x4D
     return p
 
 # --- KONSTANTA MATRIKS TWOFISH ---
@@ -65,7 +79,7 @@ MDS_MATRIX = [
 
 def mul_matrix_mds(col):
     """
-    Perkalian matriks MDS dengan input kolom 4-byte menggunakan Galois Field.
+    Perkalian matriks MDS dengan input kolom 4-byte menggunakan GF(2^8) modulo 0x169.
     """
     result = [0] * 4
     for i in range(4):
@@ -74,6 +88,16 @@ def mul_matrix_mds(col):
             val ^= gf_mult(MDS_MATRIX[i][j], col[j])
         result[i] = val
     return result
+
+def rs_mult(row, col):
+    """
+    Perkalian satu baris matriks Reed-Solomon (8 byte) dengan kolom input kunci (8 byte)
+    menggunakan GF(2^8) modulo 0x14D (w(x) = x^8 + x^6 + x^3 + x^2 + 1).
+    """
+    res = 0
+    for j in range(8):
+        res ^= gf_mult_rs(row[j], col[j])
+    return res
 
 # --- MODUL 2: PEMBANGKITAN KUNCI (KEY SCHEDULE) ---
 
@@ -120,14 +144,12 @@ q1 = [
 def bytes_to_word(b0, b1, b2, b3):
     """
     Menggabungkan 4 byte menjadi satu 32-bit word (Little Endian).
-    Contoh: [0x12, 0x34, 0x56, 0x78] -> 0x78563412
     """
-    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+    return (b0 & 0xFF) | ((b1 & 0xFF) << 8) | ((b2 & 0xFF) << 16) | ((b3 & 0xFF) << 24)
 
 def word_to_bytes(word):
     """
     Memecah satu 32-bit word menjadi 4 byte (Little Endian).
-    Contoh: 0x78563412 -> [0x12, 0x34, 0x56, 0x78]
     """
     return [word & 0xFF, (word >> 8) & 0xFF, (word >> 16) & 0xFF, (word >> 24) & 0xFF]
 
@@ -144,101 +166,91 @@ def format_word_list(words):
 
 def h_func(X, L):
     """
-    Fungsi 'h' (h-function): Fungsi jantung algoritma Twofish.
-    Memproses word 32-bit (X) melalui S-Box q0 dan q1, 
-    disilangkan dengan array kunci L, lalu dikalikan Matriks MDS.
+    Fungsi 'h' (h-function) resmi spesifikasi Twofish Section 4.3.2.
+    Memproses input 32-bit (X) melalui k tahapan permutasi q0 dan q1 yang di-XOR
+    dengan array kata kunci L = (L0, ..., L_{k-1}), diikuti 1 lapisan permutasi q penutup,
+    lalu dikalikan dengan Matriks MDS.
     """
     x = word_to_bytes(X)
     k = len(L)
-    
-    # Ekstrak byte dari array kunci L (format Little Endian)
     l_b = [word_to_bytes(l) for l in L]
-    
-    # Substitusi dan Pengacakan (Permutasi S-Box)
-    # Catatan: Logika ini mendukung kunci 128-bit (k=2), 192-bit (k=3), dan 256-bit (k=4)
+    y = list(x)
+
     if k == 4:
-        x[0] = q1[x[0]] ^ l_b[3][0]
-        x[1] = q0[x[1]] ^ l_b[3][1]
-        x[2] = q0[x[2]] ^ l_b[3][2]
-        x[3] = q1[x[3]] ^ l_b[3][3]
+        y[0] = q1[y[0]] ^ l_b[3][0]
+        y[1] = q0[y[1]] ^ l_b[3][1]
+        y[2] = q0[y[2]] ^ l_b[3][2]
+        y[3] = q1[y[3]] ^ l_b[3][3]
+
     if k >= 3:
-        x[0] = q1[x[0]] ^ l_b[2][0]
-        x[1] = q1[x[1]] ^ l_b[2][1]
-        x[2] = q0[x[2]] ^ l_b[2][2]
-        x[3] = q0[x[3]] ^ l_b[2][3]
+        y[0] = q1[y[0]] ^ l_b[2][0]
+        y[1] = q1[y[1]] ^ l_b[2][1]
+        y[2] = q0[y[2]] ^ l_b[2][2]
+        y[3] = q0[y[3]] ^ l_b[2][3]
+
     if k >= 2:
-        # Tahap 2
-        x[0] = q0[x[0]] ^ l_b[1][0]
-        x[1] = q0[x[1]] ^ l_b[1][1]
-        x[2] = q1[x[2]] ^ l_b[1][2]
-        x[3] = q1[x[3]] ^ l_b[1][3]
-        
-    # Tahap 1 (Selalu dieksekusi)
-    x[0] = q1[x[0]] ^ l_b[0][0]
-    x[1] = q0[x[1]] ^ l_b[0][1]
-    x[2] = q1[x[2]] ^ l_b[0][2]
-    x[3] = q0[x[3]] ^ l_b[0][3]
-    
-    # Kalikan hasil substitusi dengan Matriks MDS
-    res = mul_matrix_mds(x)
-    
+        # Dua tahapan kunci + lapisan permutasi penutup standar Twofish:
+        # y0 = q1[ q0[ q0[ y0 ] ^ l1,0 ] ^ l0,0 ]
+        # y1 = q0[ q0[ q1[ y1 ] ^ l1,1 ] ^ l0,1 ]
+        # y2 = q1[ q1[ q0[ y2 ] ^ l1,2 ] ^ l0,2 ]
+        # y3 = q0[ q1[ q1[ y3 ] ^ l1,3 ] ^ l0,3 ]
+        y[0] = q1[q0[q0[y[0]] ^ l_b[1][0]] ^ l_b[0][0]]
+        y[1] = q0[q0[q1[y[1]] ^ l_b[1][1]] ^ l_b[0][1]]
+        y[2] = q1[q1[q0[y[2]] ^ l_b[1][2]] ^ l_b[0][2]]
+        y[3] = q0[q1[q1[y[3]] ^ l_b[1][3]] ^ l_b[0][3]]
+
+    # Kalikan hasil substitusi akhir dengan Matriks MDS
+    res = mul_matrix_mds(y)
     return bytes_to_word(res[0], res[1], res[2], res[3])
 
 def pht(a, b):
     """
-    Pseudo-Hadamard Transform (PHT).
-    Mengaduk dua word 32-bit dengan operasi penjumlahan modulo 2^32.
+    Pseudo-Hadamard Transform (PHT):
+    a' = (a + b) mod 2^32
+    b' = (a + 2*b) mod 2^32
     """
-    a = (a + b) & 0xFFFFFFFF
-    b = (a + b) & 0xFFFFFFFF
-    return a, b
+    res_a = (a + b) & 0xFFFFFFFF
+    res_b = (a + 2 * b) & 0xFFFFFFFF
+    return res_a, res_b
+
+def g_func(X, S):
+    """
+    Fungsi 'g': Variasi fungsi jantung yang memetakan input kata ke vektor S-Box S = (S_{k-1}, ..., S_0).
+    g(X) = h(X, S)
+    """
+    return h_func(X, S)
 
 # --- MODUL 2 (LANJUTAN): PEMBANGKITAN KUNCI (KEY SCHEDULE) ---
 
-def rs_mult(row, col):
-    """
-    Perkalian satu baris matriks Reed-Solomon (8 byte) dengan kolom input (8 byte)
-    menggunakan Galois Field GF(2^8).
-    """
-    res = 0
-    for j in range(8):
-        res ^= gf_mult(row[j], col[j])
-    return res
-
 def generate_subkeys(key_bytes, trace=None):
     """
-    Menghasilkan 40 sub-kunci (K) dan vektor S-Box dinamis (S) dari Kunci Rahasia.
-    Sistem skripsi ini diatur menggunakan Kunci 128-bit (16 byte).
+    Menghasilkan 40 sub-kunci (K0 - K39) dan vektor S-Box (S) sesuai standar Twofish.
+    Mendukung kunci 128-bit (16 byte), 192-bit (24 byte), dan 256-bit (32 byte).
     """
     key_bytes = list(key_bytes)
-    k = len(key_bytes) // 8  # Untuk kunci 128-bit (16 byte), nilai k = 2
-    
+    k = len(key_bytes) // 8  # Untuk 128-bit (16 byte) k = 2
+
     # 1. Pecah byte kunci menjadi 32-bit words (M)
     M = []
     for i in range(0, len(key_bytes), 4):
         M.append(bytes_to_word(key_bytes[i], key_bytes[i+1], key_bytes[i+2], key_bytes[i+3]))
-    
-    # Pisahkan menjadi array kata genap (Me) dan ganjil (Mo)
+
+    # Pisahkan menjadi kata genap (Me) dan ganjil (Mo)
     Me = [M[i] for i in range(0, len(M), 2)]
     Mo = [M[i] for i in range(1, len(M), 2)]
-    
+
     # 2. Hasilkan 40 Sub-kunci (K0 sampai K39)
+    rho = 0x01010101
     K = []
     for i in range(20):
-        # Nilai konstanta pengganda (rho)
-        rho = 0x01010101
-        
-        # Eksekusi fungsi jantung (h-function)
         A = h_func((2 * i * rho) & 0xFFFFFFFF, Me)
         B = rol(h_func(((2 * i + 1) * rho) & 0xFFFFFFFF, Mo), 8)
-        
-        # Aduk dengan PHT
-        A, B = pht(A, B)
-        
-        K.append(A)
-        K.append(rol(B, 9))
-        
-    # 3. Hasilkan Key-Dependent S-Box (S)
+        K_2i, K_2i_plus_1 = pht(A, B)
+        K.append(K_2i)
+        K.append(rol(K_2i_plus_1, 9))
+
+    # 3. Hasilkan Key-Dependent S-Box (S) menggunakan perkalian Matriks RS (polinomial 0x14D)
+    # Vektor S disusun dalam urutan terbalik: S = (S_{k-1}, S_{k-2}, ..., S_0)
     S = []
     for i in range(k - 1, -1, -1):
         s_word = []
@@ -273,22 +285,15 @@ def generate_subkeys(key_bytes, trace=None):
             ],
             "sbox_keys": format_word_list(S),
         }
-        
+
     return K, S
 
-# --- MODUL 4: PROSES UTAMA (ENKRIPSI & DEKRIPSI) ---
-
-def g_func(X, S):
-    """
-    Fungsi 'g': Variasi dari fungsi jantung yang langsung dipetakan ke vektor S-Box.
-    """
-    return h_func(X, S)
+# --- MODUL 4: PROSES UTAMA (ENKRIPSI & DEKRIPSI BLOK) ---
 
 def encrypt_block(plaintext_bytes, K, S, trace=None):
     """
-    Enkripsi 1 blok data (16 byte / 128-bit) menggunakan algoritma Twofish.
+    Enkripsi 1 blok data (16 byte / 128-bit) menggunakan algoritma standar Twofish NIST.
     """
-    # 1. Pecah 16 byte menjadi 4 word (Little Endian)
     plaintext_bytes = list(plaintext_bytes)
     P = []
     for i in range(0, 16, 4):
@@ -301,8 +306,8 @@ def encrypt_block(plaintext_bytes, K, S, trace=None):
             "whitening_keys": format_word_list(K[:4]),
             "operations": [],
         }
-    
-    # 2. Input Pre-whitening (XOR dengan K0 - K3)
+
+    # 1. Input Whitening (XOR dengan K0 - K3)
     for i in range(4):
         before = P[i]
         P[i] ^= K[i]
@@ -319,21 +324,19 @@ def encrypt_block(plaintext_bytes, K, S, trace=None):
     if trace is not None:
         trace["input_whitening"]["result_words"] = format_word_list(P)
         trace["feistel_rounds"] = []
-    
-    # 3. 16 Putaran Jaringan Feistel
+
+    # 2. 16 Putaran Jaringan Feistel
     for r in range(16):
         round_input = P.copy()
         t0 = g_func(P[0], S)
         g1_input = rol(P[1], 8)
         t1 = g_func(g1_input, S)
-        
-        # PHT dan penambahan sub-kunci
+
         pht0 = (t0 + t1) & 0xFFFFFFFF
         pht1 = (t0 + 2 * t1) & 0xFFFFFFFF
         F0 = (t0 + t1 + K[2 * r + 8]) & 0xFFFFFFFF
         F1 = (t0 + 2 * t1 + K[2 * r + 9]) & 0xFFFFFFFF
-        
-        # XOR dengan separuh blok lainnya dan putar (Shift)
+
         right0_before = P[2]
         right1_before = P[3]
         xor0 = P[2] ^ F0
@@ -343,8 +346,8 @@ def encrypt_block(plaintext_bytes, K, S, trace=None):
 
         state_before_swap = P.copy()
         swapped = r < 15
-        
-        # Swap untuk putaran berikutnya (kecuali pada putaran terakhir)
+
+        # Swap kedua separuh blok untuk putaran berikutnya (kecuali pada putaran ke-16)
         if r < 15:
             P[0], P[1], P[2], P[3] = P[2], P[3], P[0], P[1]
 
@@ -394,8 +397,9 @@ def encrypt_block(plaintext_bytes, K, S, trace=None):
                 },
                 "output_round": format_word_list(P),
             })
-             
-    # 4. Output Post-whitening (XOR dengan K4 - K7)
+
+    # 3. Output Whitening (XOR dengan K4 - K7) sesuai spesifikasi Twofish NIST:
+    # C0 = P0 XOR K4, C1 = P1 XOR K5, C2 = P2 XOR K6, C3 = P3 XOR K7
     if trace is not None:
         trace["output_whitening"] = {
             "state_before_output_whitening": format_word_list(P),
@@ -404,26 +408,23 @@ def encrypt_block(plaintext_bytes, K, S, trace=None):
         }
 
     C = [0] * 4
-    C[0] = P[2] ^ K[4]
-    C[1] = P[3] ^ K[5]
-    C[2] = P[0] ^ K[6]
-    C[3] = P[1] ^ K[7]
-
-    if trace is not None:
-        output_sources = [2, 3, 0, 1]
-        for i, source_idx in enumerate(output_sources):
+    for i in range(4):
+        C[i] = P[i] ^ K[i + 4]
+        if trace is not None:
             trace["output_whitening"]["operations"].append({
                 "cipher_word": f"C{i}",
-                "state_word": f"P{source_idx}",
-                "state_value": format_word(P[source_idx]),
+                "state_word": f"P{i}",
+                "state_value": format_word(P[i]),
                 "key": f"K{i + 4}",
                 "key_value": format_word(K[i + 4]),
                 "result": format_word(C[i]),
-                "formula": f"{format_word(P[source_idx])} XOR {format_word(K[i + 4])} = {format_word(C[i])}",
+                "formula": f"{format_word(P[i])} XOR {format_word(K[i + 4])} = {format_word(C[i])}",
             })
+
+    if trace is not None:
         trace["output_whitening"]["result_words"] = format_word_list(C)
-    
-    # 5. Gabungkan kembali ke bentuk byte array
+
+    # 4. Susun kembali menjadi byte array (Little Endian)
     ciphertext = []
     for i in range(4):
         ciphertext.extend(word_to_bytes(C[i]))
@@ -431,18 +432,20 @@ def encrypt_block(plaintext_bytes, K, S, trace=None):
     if trace is not None:
         trace["ciphertext_hex"] = format_byte_list(ciphertext)
         trace["ciphertext_words"] = format_word_list(C)
+        trace["block_ciphertext_hex"] = format_byte_list(ciphertext)
+
     return ciphertext
 
 def decrypt_block(ciphertext_bytes, K, S, trace=None):
     """
-    Dekripsi 1 blok data (16 byte / 128-bit) menggunakan algoritma Twofish.
+    Dekripsi 1 blok data (16 byte / 128-bit) menggunakan algoritma standar Twofish NIST.
+    Membalikkan proses enkripsi secara eksak.
     """
-    # 1. Pecah 16 byte menjadi 4 word
     ciphertext_bytes = list(ciphertext_bytes)
     C = []
     for i in range(0, 16, 4):
         C.append(bytes_to_word(ciphertext_bytes[i], ciphertext_bytes[i+1], ciphertext_bytes[i+2], ciphertext_bytes[i+3]))
-    
+
     if trace is not None:
         trace["block_ciphertext_hex"] = format_byte_list(ciphertext_bytes)
         trace["ciphertext_words"] = format_word_list(C)
@@ -453,52 +456,54 @@ def decrypt_block(ciphertext_bytes, K, S, trace=None):
             "operations": [],
         }
 
-    # 2. Input Pre-whitening (Kebalikan dari Post-whitening enkripsi)
+    # 1. Input Pre-whitening dekripsi (kebalikan dari Output Whitening enkripsi):
+    # P0 = C0 XOR K4, P1 = C1 XOR K5, P2 = C2 XOR K6, P3 = C3 XOR K7
     P = [0] * 4
-    P[2] = C[0] ^ K[4]
-    P[3] = C[1] ^ K[5]
-    P[0] = C[2] ^ K[6]
-    P[1] = C[3] ^ K[7]
-
-    if trace is not None:
-        input_sources = [2, 3, 0, 1]
-        for i, target_idx in enumerate(input_sources):
+    for i in range(4):
+        P[i] = C[i] ^ K[i + 4]
+        if trace is not None:
             trace["input_whitening"]["operations"].append({
-                "word": f"P{target_idx}",
+                "word": f"P{i}",
                 "plaintext_word": format_word(C[i]),
                 "ciphertext_word": format_word(C[i]),
                 "cipher_word": f"C{i}",
                 "key": f"K{i + 4}",
                 "key_value": format_word(K[i + 4]),
-                "result": format_word(P[target_idx]),
-                "formula": f"{format_word(C[i])} XOR {format_word(K[i + 4])} = {format_word(P[target_idx])}",
+                "result": format_word(P[i]),
+                "formula": f"{format_word(C[i])} XOR {format_word(K[i + 4])} = {format_word(P[i])}",
             })
+
+    if trace is not None:
         trace["input_whitening"]["result_words"] = format_word_list(P)
         trace["feistel_rounds"] = []
-    
-    # 3. 16 Putaran Jaringan Feistel (Berjalan Mundur)
+
+    # 2. 16 Putaran Jaringan Feistel (Berjalan Mundur dari ronde 15 ke 0)
     for r in range(15, -1, -1):
+        # Swap mundur jika ronde sebelumnya telah diswap pada enkripsi (r < 15)
+        swapped = r < 15
+        if r < 15:
+            P[0], P[1], P[2], P[3] = P[2], P[3], P[0], P[1]
+
         round_input = P.copy()
         t0 = g_func(P[0], S)
         g1_input = rol(P[1], 8)
         t1 = g_func(g1_input, S)
-        
+
         pht0 = (t0 + t1) & 0xFFFFFFFF
         pht1 = (t0 + 2 * t1) & 0xFFFFFFFF
         F0 = (t0 + t1 + K[2 * r + 8]) & 0xFFFFFFFF
         F1 = (t0 + 2 * t1 + K[2 * r + 9]) & 0xFFFFFFFF
-        
+
         right0_before = P[2]
         right1_before = P[3]
 
+        # Operasi inversi ROR dan ROL Feistel:
+        # P2 = ROL(P2', 1) XOR F0
+        # P3 = ROR(P3' XOR F1, 1)
         P[2] = rol(P[2], 1) ^ F0
         P[3] = ror(P[3] ^ F1, 1)
 
-        state_before_swap = P.copy()
-        swapped = r > 0
-        
-        if r > 0:
-            P[0], P[1], P[2], P[3] = P[2], P[3], P[0], P[1]
+        state_after_round = P.copy()
 
         if trace is not None:
             trace["feistel_rounds"].append({
@@ -533,22 +538,19 @@ def decrypt_block(ciphertext_bytes, K, S, trace=None):
                 "xor": {
                     "right0_before": format_word(right0_before),
                     "right1_before": format_word(right1_before),
-                    "right0_xor_f0": format_word(state_before_swap[2]),
-                    "right0_after_ror1": format_word(state_before_swap[2]),
-                    "right1_rol1": format_word(state_before_swap[3]),
-                    "right1_after_xor_f1": format_word(state_before_swap[3]),
                     "right0_formula": f"ROL({format_word(right0_before)}, 1) XOR {format_word(F0)}",
                     "right1_formula": f"ROR(({format_word(right1_before)} XOR {format_word(F1)}), 1)",
                 },
                 "swap": {
                     "applied": swapped,
-                    "before_swap": format_word_list(state_before_swap),
-                    "after_swap": format_word_list(P),
+                    "before_swap": format_word_list(round_input),
+                    "after_swap": format_word_list(state_after_round),
                 },
-                "output_round": format_word_list(P),
+                "output_round": format_word_list(state_after_round),
             })
 
-    # 4. Output Post-whitening (Kebalikan dari Pre-whitening enkripsi)
+    # 3. Output Post-whitening dekripsi (kebalikan dari Input Whitening enkripsi):
+    # P_final = P XOR K[0..3]
     if trace is not None:
         trace["output_whitening"] = {
             "state_before_output_whitening": format_word_list(P),
@@ -569,11 +571,11 @@ def decrypt_block(ciphertext_bytes, K, S, trace=None):
                 "result": format_word(P[i]),
                 "formula": f"{format_word(before)} XOR {format_word(K[i])} = {format_word(P[i])}",
             })
-            
+
     if trace is not None:
         trace["output_whitening"]["result_words"] = format_word_list(P)
 
-    # 5. Gabungkan kembali ke bentuk byte array
+    # 4. Susun kembali menjadi byte array (Little Endian)
     plaintext = []
     for i in range(4):
         plaintext.extend(word_to_bytes(P[i]))
@@ -581,41 +583,37 @@ def decrypt_block(ciphertext_bytes, K, S, trace=None):
     if trace is not None:
         trace["plaintext_hex"] = format_byte_list(plaintext)
         trace["plaintext_words"] = format_word_list(P)
-        trace["ciphertext_hex"] = format_byte_list(plaintext) # Output of decryption
+        trace["ciphertext_hex"] = format_byte_list(plaintext)
         trace["block_plaintext_hex"] = format_byte_list(plaintext)
 
     return plaintext
 
 if __name__ == "__main__":
-    print("="*40)
-    print("MESIN KRIPTOGRAFI TWOFISH BERHASIL DIRAKIT")
-    print("="*40)
-    
-    # 1. Siapkan Kunci Rahasia (16 byte / 128-bit)
-    secret_key = [0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF, 
-                  0xFE, 0xDC, 0xBA, 0x98, 0x76, 0x54, 0x32, 0x10]
-    
-    # 2. Siapkan Pesan Asli (16 byte / 128-bit)
-    # Ini merepresentasikan potongan kecil data dari dokumen PDF kamu nanti
-    pesan_asli = [0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 
-                  0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F, 0x50] # "ABCDEFGHIJKLMNOP"
-    
-    print(f"\n[INFO] Kunci Rahasia : {[hex(b) for b in secret_key]}")
-    print(f"[INFO] Pesan Asli    : {[hex(b) for b in pesan_asli]}")
-    
-    # 3. Proses Key Schedule
-    K, S = generate_subkeys(secret_key)
-    
-    # 4. Proses Enkripsi
-    ciphertext = encrypt_block(pesan_asli, K, S)
-    print(f"\n[HASIL] Pesan Terenkripsi (Ciphertext) : {[hex(b) for b in ciphertext]}")
-    
-    # 5. Proses Dekripsi
-    plaintext_kembali = decrypt_block(ciphertext, K, S)
-    print(f"[HASIL] Pesan Didekripsi Kembali       : {[hex(b) for b in plaintext_kembali]}")
-    
-    # 6. Validasi
-    if pesan_asli == plaintext_kembali:
-        print("\n✅ STATUS: SUKSES! Enkripsi dan Dekripsi algoritma Twofish bekerja 100% sempurna.")
+    print("=" * 60)
+    print("MESIN KRIPTOGRAFI TWOFISH (STANDAR RESMI NIST)")
+    print("=" * 60)
+
+    # Uji verifikasi mandiri menggunakan Test Vector Resmi NIST (I=1 ecb_tbl.txt)
+    key_test = [0x00] * 16
+    pt_test = [0x00] * 16
+    expected_ct = "9F589F5CF6122C32B6BFEC2F2AE8C35A"
+
+    trace_test = {}
+    K, S = generate_subkeys(key_test, trace=trace_test)
+    ct = encrypt_block(pt_test, K, S, trace=trace_test)
+    ct_hex = bytes(ct).hex().upper()
+
+    trace_dec = {}
+    pt_dec = decrypt_block(ct, K, S, trace=trace_dec)
+    pt_dec_hex = bytes(pt_dec).hex().upper()
+
+    print(f"[TEST NIST I=1] Kunci    : {bytes(key_test).hex().upper()}")
+    print(f"[TEST NIST I=1] Plaintext: {bytes(pt_test).hex().upper()}")
+    print(f"[TEST NIST I=1] Cipher   : {ct_hex}")
+    print(f"[TEST NIST I=1] Expected : {expected_ct}")
+    print(f"[TEST NIST I=1] Dekripsi : {pt_dec_hex}")
+
+    if ct_hex == expected_ct and pt_dec == pt_test:
+        print("\n✅ STATUS: SUKSES 100%! Implementasi sesuai standar resmi Twofish NIST.")
     else:
-        print("\n❌ STATUS: GAGAL! Ada kebocoran bit pada perhitungan matriks.")
+        print("\n❌ STATUS: GAGAL! Output tidak cocok dengan standar NIST.")
