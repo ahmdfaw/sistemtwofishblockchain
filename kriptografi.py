@@ -1,8 +1,9 @@
 # ==========================================
-# MESIN KRIPTOGRAFI TWOFISH (STANDAR RESMI NIST)
+# MESIN KRIPTOGRAFI TWOFISH
+# Implementasi mandiri berdasarkan spesifikasi Twofish
+# (Schneier et al., "Twofish: A 128-Bit Block Cipher", 1998).
+# Divalidasi dengan Known Answer Test Twofish untuk kunci 128-bit.
 # ==========================================
-
-import hashlib
 
 # --- MODUL 1: OPERASI BITWISE DASAR & GALOIS FIELD ---
 
@@ -224,10 +225,12 @@ def g_func(X, S):
 
 def generate_subkeys(key_bytes, trace=None):
     """
-    Menghasilkan 40 sub-kunci (K0 - K39) dan vektor S-Box (S) sesuai standar Twofish.
-    Mendukung kunci 128-bit (16 byte), 192-bit (24 byte), dan 256-bit (32 byte).
+    Menghasilkan 40 sub-kunci (K0 - K39) dan vektor S-Box (S) sesuai spesifikasi Twofish.
+    Pada penelitian ini hanya kunci 128-bit (16 byte) yang digunakan dan divalidasi.
     """
     key_bytes = list(key_bytes)
+    if len(key_bytes) != 16:
+        raise ValueError("Panjang kunci harus 16 byte (128-bit).")
     k = len(key_bytes) // 8  # Untuk 128-bit (16 byte) k = 2
 
     # 1. Pecah byte kunci menjadi 32-bit words (M)
@@ -292,7 +295,7 @@ def generate_subkeys(key_bytes, trace=None):
 
 def encrypt_block(plaintext_bytes, K, S, trace=None):
     """
-    Enkripsi 1 blok data (16 byte / 128-bit) menggunakan algoritma standar Twofish NIST.
+    Enkripsi 1 blok data (16 byte / 128-bit) menggunakan algoritma Twofish.
     """
     plaintext_bytes = list(plaintext_bytes)
     P = []
@@ -327,24 +330,28 @@ def encrypt_block(plaintext_bytes, K, S, trace=None):
 
     # 2. 16 Putaran Jaringan Feistel
     for r in range(16):
-        round_input = P.copy()
+        if trace is not None:
+            round_input = P.copy()
         t0 = g_func(P[0], S)
         g1_input = rol(P[1], 8)
         t1 = g_func(g1_input, S)
 
-        pht0 = (t0 + t1) & 0xFFFFFFFF
-        pht1 = (t0 + 2 * t1) & 0xFFFFFFFF
         F0 = (t0 + t1 + K[2 * r + 8]) & 0xFFFFFFFF
         F1 = (t0 + 2 * t1 + K[2 * r + 9]) & 0xFFFFFFFF
 
-        right0_before = P[2]
-        right1_before = P[3]
-        xor0 = P[2] ^ F0
-        rot1 = rol(P[3], 1)
+        if trace is not None:
+            pht0 = (t0 + t1) & 0xFFFFFFFF
+            pht1 = (t0 + 2 * t1) & 0xFFFFFFFF
+            right0_before = P[2]
+            right1_before = P[3]
+            xor0 = P[2] ^ F0
+            rot1 = rol(P[3], 1)
+
         P[2] = ror(P[2] ^ F0, 1)
         P[3] = rol(P[3], 1) ^ F1
 
-        state_before_swap = P.copy()
+        if trace is not None:
+            state_before_swap = P.copy()
         swapped = r < 15
 
         # Swap kedua separuh blok untuk putaran berikutnya (kecuali pada putaran ke-16)
@@ -398,7 +405,7 @@ def encrypt_block(plaintext_bytes, K, S, trace=None):
                 "output_round": format_word_list(P),
             })
 
-    # 3. Output Whitening (XOR dengan K4 - K7) sesuai spesifikasi Twofish NIST:
+    # 3. Output Whitening (XOR dengan K4 - K7) sesuai spesifikasi Twofish:
     # C0 = P0 XOR K4, C1 = P1 XOR K5, C2 = P2 XOR K6, C3 = P3 XOR K7
     if trace is not None:
         trace["output_whitening"] = {
@@ -438,7 +445,7 @@ def encrypt_block(plaintext_bytes, K, S, trace=None):
 
 def decrypt_block(ciphertext_bytes, K, S, trace=None):
     """
-    Dekripsi 1 blok data (16 byte / 128-bit) menggunakan algoritma standar Twofish NIST.
+    Dekripsi 1 blok data (16 byte / 128-bit) menggunakan algoritma Twofish.
     Membalikkan proses enkripsi secara eksak.
     """
     ciphertext_bytes = list(ciphertext_bytes)
@@ -484,18 +491,20 @@ def decrypt_block(ciphertext_bytes, K, S, trace=None):
         if r < 15:
             P[0], P[1], P[2], P[3] = P[2], P[3], P[0], P[1]
 
-        round_input = P.copy()
+        if trace is not None:
+            round_input = P.copy()
         t0 = g_func(P[0], S)
         g1_input = rol(P[1], 8)
         t1 = g_func(g1_input, S)
 
-        pht0 = (t0 + t1) & 0xFFFFFFFF
-        pht1 = (t0 + 2 * t1) & 0xFFFFFFFF
         F0 = (t0 + t1 + K[2 * r + 8]) & 0xFFFFFFFF
         F1 = (t0 + 2 * t1 + K[2 * r + 9]) & 0xFFFFFFFF
 
-        right0_before = P[2]
-        right1_before = P[3]
+        if trace is not None:
+            pht0 = (t0 + t1) & 0xFFFFFFFF
+            pht1 = (t0 + 2 * t1) & 0xFFFFFFFF
+            right0_before = P[2]
+            right1_before = P[3]
 
         # Operasi inversi ROR dan ROL Feistel:
         # P2 = ROL(P2', 1) XOR F0
@@ -503,7 +512,8 @@ def decrypt_block(ciphertext_bytes, K, S, trace=None):
         P[2] = rol(P[2], 1) ^ F0
         P[3] = ror(P[3] ^ F1, 1)
 
-        state_after_round = P.copy()
+        if trace is not None:
+            state_after_round = P.copy()
 
         if trace is not None:
             trace["feistel_rounds"].append({
@@ -590,10 +600,10 @@ def decrypt_block(ciphertext_bytes, K, S, trace=None):
 
 if __name__ == "__main__":
     print("=" * 60)
-    print("MESIN KRIPTOGRAFI TWOFISH (STANDAR RESMI NIST)")
+    print("MESIN KRIPTOGRAFI TWOFISH")
     print("=" * 60)
 
-    # Uji verifikasi mandiri menggunakan Test Vector Resmi NIST (I=1 ecb_tbl.txt)
+    # Uji verifikasi mandiri menggunakan Known Answer Test Twofish (I=1, kunci 128-bit)
     key_test = [0x00] * 16
     pt_test = [0x00] * 16
     expected_ct = "9F589F5CF6122C32B6BFEC2F2AE8C35A"
@@ -607,13 +617,13 @@ if __name__ == "__main__":
     pt_dec = decrypt_block(ct, K, S, trace=trace_dec)
     pt_dec_hex = bytes(pt_dec).hex().upper()
 
-    print(f"[TEST NIST I=1] Kunci    : {bytes(key_test).hex().upper()}")
-    print(f"[TEST NIST I=1] Plaintext: {bytes(pt_test).hex().upper()}")
-    print(f"[TEST NIST I=1] Cipher   : {ct_hex}")
-    print(f"[TEST NIST I=1] Expected : {expected_ct}")
-    print(f"[TEST NIST I=1] Dekripsi : {pt_dec_hex}")
+    print(f"[KAT Twofish I=1] Kunci    : {bytes(key_test).hex().upper()}")
+    print(f"[KAT Twofish I=1] Plaintext: {bytes(pt_test).hex().upper()}")
+    print(f"[KAT Twofish I=1] Cipher   : {ct_hex}")
+    print(f"[KAT Twofish I=1] Expected : {expected_ct}")
+    print(f"[KAT Twofish I=1] Dekripsi : {pt_dec_hex}")
 
     if ct_hex == expected_ct and pt_dec == pt_test:
-        print("\n✅ STATUS: SUKSES 100%! Implementasi sesuai standar resmi Twofish NIST.")
+        print("\nSTATUS: SUKSES. Implementasi sesuai Known Answer Test Twofish.")
     else:
-        print("\n❌ STATUS: GAGAL! Output tidak cocok dengan standar NIST.")
+        print("\nSTATUS: GAGAL. Output tidak cocok dengan Known Answer Test Twofish.")

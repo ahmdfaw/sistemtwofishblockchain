@@ -2,34 +2,48 @@
 pragma solidity ^0.8.0;
 
 contract SistemSkripsiPDF {
-    // 1. Variabel untuk menyimpan alamat Dompet Utama (Dompet A / Backend Python)
+    // 1. Alamat dompet utama (backend Python) yang berhak menyimpan hash
     address public owner;
 
-    // 2. Tempat penyimpanan Hash Dokumen 
-    // (Memetakan ID Dokumen ke Hash PDF)
+    // 2. Penyimpanan hash dokumen (ID Dokumen => Hash SHA-256 file terenkripsi)
     mapping(string => string) private documentHashes;
 
-    // 3. TAHAP INISIALISASI (Dijalankan hanya 1 kali saat kontrak pertama kali di-deploy)
+    // 3. Log kejadian: pengirim dan waktu tercatat pada setiap penyimpanan hash
+    event HashTersimpan(
+        string idDokumen,
+        string hashPDF,
+        address pengirim,
+        uint256 waktu
+    );
+
+    // 4. Dijalankan sekali saat deploy: pendeploy menjadi owner
     constructor() {
-        // Sistem otomatis mencatat siapa yang melakukan deploy sebagai "owner"
-        owner = msg.sender; 
+        owner = msg.sender;
     }
 
-    // 4. ATURAN PENJAGA PINTU (Modifier)
+    // 5. Hanya owner yang boleh menyimpan hash
     modifier onlyOwner() {
-        // Baris ini akan mengecek: "Apakah yang memanggil fungsi ini adalah si owner?"
-        // Jika bukan, sistem langsung menolak dan memunculkan pesan error.
         require(msg.sender == owner, "Akses Ditolak: Anda bukan sistem resmi!");
-        _; // Jika pengecekan berhasil, lanjutkan ke proses penyimpanan.
+        _;
     }
 
-    // 5. FUNGSI UNTUK MENYIMPAN HASH (Dilindungi oleh penjaga 'onlyOwner')
-    function simpanHashDokumen(string memory idDokumen, string memory hashPDF) public onlyOwner {
+    // 6. Simpan hash. Satu ID hanya dapat dicatat satu kali (write-once).
+    function simpanHashDokumen(
+        string memory idDokumen,
+        string memory hashPDF
+    ) public onlyOwner {
+        require(
+            bytes(documentHashes[idDokumen]).length == 0,
+            "ID dokumen sudah terdaftar"
+        );
         documentHashes[idDokumen] = hashPDF;
+        emit HashTersimpan(idDokumen, hashPDF, msg.sender, block.timestamp);
     }
 
-    // 6. FUNGSI UNTUK MELIHAT HASH (Boleh diakses siapa saja untuk verifikasi)
-    function ambilHashDokumen(string memory idDokumen) public view returns (string memory) {
+    // 7. Lihat hash (terbuka untuk verifikasi)
+    function ambilHashDokumen(
+        string memory idDokumen
+    ) public view returns (string memory) {
         return documentHashes[idDokumen];
     }
 }

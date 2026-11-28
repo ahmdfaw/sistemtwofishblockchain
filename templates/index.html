@@ -1315,6 +1315,7 @@
                 } else {
                     setProgressBlockchain(100, "Gagal Blockchain!", "bg-danger");
                     addLog("log-blockchain", `ERROR: ${result.error}`);
+                    alert(result.error);
                     btn.disabled = false;
                 }
             } catch (error) {

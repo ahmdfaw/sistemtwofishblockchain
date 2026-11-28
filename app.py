@@ -101,13 +101,16 @@ def api_enkripsi():
     if file.filename == '':
         return jsonify({"error": "Nama file kosong!"}), 400
 
-    if file and file.filename.endswith('.pdf'):
+    if not password:
+        return jsonify({"error": "Kata sandi tidak boleh kosong!"}), 400
+
+    if file and file.filename.lower().endswith('.pdf'):
         filename = secure_filename(file.filename)
         filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
         file.save(filepath)
 
         # Proses Enkripsi Twofish
-        start_time = time.time()
+        start_time = time.perf_counter()
         key_bytes = prepare_key(password)
         twofish_trace = {}
         K, S = kriptografi.generate_subkeys(key_bytes, trace=twofish_trace)
@@ -146,7 +149,7 @@ def api_enkripsi():
         with open(encrypted_filepath, 'wb') as f:
             f.write(encrypted_data)
             
-        waktu_proses = round(time.time() - start_time, 4)
+        waktu_proses = round(time.perf_counter() - start_time, 4)
         sha256_hash = hashlib.sha256(encrypted_data).hexdigest()
         
         ukuran_kb = round(os.path.getsize(filepath) / 1024, 2)
@@ -176,9 +179,7 @@ def download_file(filename):
 @app.route('/api/blockchain', methods=['POST'])
 def api_blockchain():
     data = request.json
-    filename = data.get('filename')
-    encrypted_filename = data.get('encrypted_filename')
-    sha256_hash = data.get('hash')
+    encrypted_filename = secure_filename(data.get('encrypted_filename') or '')
     
     beda_pesan = data.get('beda_pesan', 'N/A')
     ava_pesan = data.get('ava_pesan', 'N/A')
@@ -189,12 +190,24 @@ def api_blockchain():
     if not w3.is_connected():
         return jsonify({"error": "Flask tidak terhubung ke Ganache!"}), 500
 
+    # Hash dan ID dokumen ditentukan oleh server dari file terenkripsi yang tersimpan,
+    # bukan dari nilai kiriman browser.
+    enc_path = os.path.join(app.config['UPLOAD_FOLDER'], encrypted_filename)
+    if not encrypted_filename or not os.path.isfile(enc_path):
+        return jsonify({"error": "File terenkripsi tidak ditemukan di server!"}), 400
+    with open(enc_path, 'rb') as f:
+        sha256_hash = hashlib.sha256(f.read()).hexdigest()
+    if encrypted_filename.startswith('ENCRYPTED_'):
+        filename = encrypted_filename.replace('ENCRYPTED_', '', 1)
+    else:
+        filename = encrypted_filename
+
     try:
-        start_time = time.time()
+        start_time = time.perf_counter()
         tx_hash = contract.functions.simpanHashDokumen(filename, sha256_hash).transact({'from': admin_account})
         tx_receipt = w3.eth.wait_for_transaction_receipt(tx_hash)
         
-        waktu_simpan = round(time.time() - start_time, 4)
+        waktu_simpan = round(time.perf_counter() - start_time, 4)
         txhash_str = tx_receipt.transactionHash.hex()
 
         simpan_ke_riwayat({
@@ -217,6 +230,8 @@ def api_blockchain():
             "waktu": waktu_simpan
         })
     except Exception as e:
+        if 'sudah terdaftar' in str(e):
+            return jsonify({"error": f"Dokumen '{filename}' sudah tercatat di blockchain dan tidak dapat ditimpa."}), 409
         return jsonify({"error": str(e)}), 500
 
 @app.route('/api/riwayat', methods=['GET'])
@@ -303,21 +318,21 @@ def api_dekripsi():
             return jsonify({'error': 'Kata sandi tidak boleh kosong!'}), 400
 
         filename = secure_filename(file.filename)
-        filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
-        file.save(filepath)
 
         if filename.startswith('ENCRYPTED_'):
             id_dokumen = filename.replace('ENCRYPTED_', '', 1)
         else:
             id_dokumen = filename
 
-        start_time = time.time()
+        start_time = time.perf_counter()
 
-        with open(filepath, 'rb') as f:
-            encrypted_data = f.read()
+        encrypted_data = file.read()
 
         if len(encrypted_data) == 0:
             return jsonify({'error': 'File terenkripsi kosong!'}), 400
+
+        if len(encrypted_data) % 16 != 0:
+            return jsonify({'error': 'File bukan hasil enkripsi sistem (ukuran bukan kelipatan 16 byte)!'}), 400
 
         key_bytes = prepare_key(password)
         twofish_trace = {}
@@ -351,7 +366,7 @@ def api_dekripsi():
         with open(decrypted_filepath, 'wb') as f:
             f.write(decrypted_data_unpadded)
 
-        waktu_proses = round(time.time() - start_time, 4)
+        waktu_proses = round(time.perf_counter() - start_time, 4)
 
         return jsonify({
             'status': 'success',
@@ -379,18 +394,15 @@ def api_verifikasi():
             return jsonify({'error': 'File belum dipilih!'}), 400
 
         filename = secure_filename(file.filename)
-        filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
-        file.save(filepath)
 
         if filename.startswith('ENCRYPTED_'):
             id_dokumen = filename.replace('ENCRYPTED_', '', 1)
         else:
             id_dokumen = filename
 
-        start_time = time.time()
+        start_time = time.perf_counter()
 
-        with open(filepath, 'rb') as f:
-            file_data = f.read()
+        file_data = file.read()
 
         if len(file_data) == 0:
             return jsonify({'error': 'File kosong!'}), 400
@@ -409,12 +421,12 @@ def api_verifikasi():
                 'hash_blockchain': None
             }), 404
 
-        waktu_proses = round(time.time() - start_time, 4)
+        waktu_proses = round(time.perf_counter() - start_time, 4)
 
         if sha256_hash != hash_di_blockchain:
             return jsonify({
                 'status': 'mismatch',
-                'error': 'INTEGRITAS GAGAL! Hash file tidak cocok dengan catatan Blockchain. File telah dimanipulasi/palsu!',
+                'error': 'INTEGRITAS GAGAL! Hash file tidak cocok dengan catatan Blockchain. File telah berubah dari yang tercatat.',
                 'hash_file': sha256_hash,
                 'hash_blockchain': hash_di_blockchain,
                 'waktu': waktu_proses
@@ -422,7 +434,7 @@ def api_verifikasi():
 
         return jsonify({
             'status': 'success',
-            'pesan': 'INTEGRITAS VALID! Hash dokumen cocok dengan catatan Blockchain. Dokumen asli dan belum dimanipulasi.',
+            'pesan': 'INTEGRITAS VALID! Hash file cocok dengan catatan Blockchain. File tidak berubah sejak dicatat.',
             'hash_file': sha256_hash,
             'hash_blockchain': hash_di_blockchain,
             'waktu': waktu_proses
