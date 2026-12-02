@@ -1,6 +1,7 @@
 import json
 from web3 import Web3
 import solcx
+import os
 
 # 1. Instal compiler Solidity (Hanya perlu dijalankan sekali)
 print("1. Menginstal compiler Solidity (Tunggu sebentar)...")
@@ -8,7 +9,7 @@ solcx.install_solc('0.8.0')
 
 # 2. Membaca dan mengompilasi file Smart Contract
 print("2. Mengompilasi Smart Contract...")
-with open("SistemSkripsiPDF.sol", "r") as file:
+with open(os.path.join(os.path.dirname(__file__), "SistemSkripsiPDF.sol"), "r") as file:
     contract_file = file.read()
 
 compiled_sol = solcx.compile_standard(

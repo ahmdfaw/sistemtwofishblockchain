@@ -27,3 +27,16 @@ pip-wheel-metadata/
 .coverage
 htmlcov/
 *.log
+
+# --- Tambahan: folder hasil pengujian yang bisa dibuat ulang lewat skrip ---
+file_tepi/
+uji_integritas/
+hasil_uji/
+hasil_enkripsi_masal/
+
+# --- Tambahan: data besar bahan pengujian, cukup dirujuk tautannya di Bab 3 ---
+dokumen_uji/
+
+# --- Tambahan: sampah OS/editor ---
+.DS_Store
+Thumbs.db

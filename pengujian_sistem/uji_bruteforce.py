@@ -1,6 +1,7 @@
 import time
 import sys
 import os
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import kriptografi # Menggunakan modul yang dipakai di app.py
 
 def prepare_key(password_str):
@@ -26,7 +27,7 @@ def main():
         print("Contoh: python uji_bruteforce.py ENCRYPTED_Data_Uji_1.pdf")
         return
 
-    folder_uploads = "uploads" # Sesuaikan jika nama foldermu beda
+    folder_uploads = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "uploads") # Sesuaikan jika nama foldermu beda
     target_files = sys.argv[1:] # Mengambil semua argumen setelah nama script
     targets_data = {} # Dictionary untuk menyimpan nama_file -> 16 byte pertama
     
@@ -47,7 +48,7 @@ def main():
         return
 
     # 2. BACA FILE WORDLIST
-    wordlist_filename = "wordlist2.txt"
+    wordlist_filename = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wordlist2.txt")
     if not os.path.exists(wordlist_filename):
         print(f"\n[ERROR] File '{wordlist_filename}' tidak ditemukan!")
         print("Silakan buat file wordlist.txt dan isi dengan daftar tebakan sandi.")
